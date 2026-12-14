@@ -31,6 +31,7 @@ fp16: true
 # ---- MTP ----
 num_heads: 2
 loss_weights: [0.5, 0.5]    # weight of CE_1 and CE_2
+loss_weighting: fixed       # Standard MTP: weights stay fixed
 
 # ---- evaluation / logging ----
 eval_batch_size: 16

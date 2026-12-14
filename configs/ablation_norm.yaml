@@ -1,0 +1,42 @@
+# Ablation A2: learned weights, but normalised to sum to 1 before they reach the model.
+#   s_i are learned exactly as in configs/improved.yaml, the trunk/heads see
+#   w_i / (w_1 + w_2). Tests whether the effect comes from the RATIO between the
+#   heads or from the smaller overall loss scale.
+# Everything else is identical to configs/improved.yaml.
+
+run_name: ablation_norm
+model_type: mtp
+model_name: distilbert/distilgpt2
+tokenizer_name: gpt2
+
+# ---- data ----
+dataset_name: Salesforce/wikitext
+dataset_config: wikitext-2-raw-v1
+block_size: 128
+
+# ---- optimisation ----
+batch_size: 8
+grad_accum_steps: 4
+learning_rate: 5.0e-5
+weight_decay: 0.01
+adam_betas: [0.9, 0.999]
+adam_eps: 1.0e-8
+warmup_ratio: 0.05
+lr_scheduler: linear
+max_grad_norm: 1.0
+num_epochs: 2
+seed: 42
+fp16: true
+
+# ---- MTP ----
+num_heads: 2
+loss_weights: [0.5, 0.5]    # INITIAL weights: s_i = -log(w_i) = ln 2, same start as Standard MTP
+loss_weighting: uncertainty_norm  # learned ratio, total weight fixed to 1
+loss_weight_lr: 1.0e-2      # own Adam group for s_i: no weight decay, no LR decay
+
+# ---- evaluation / logging ----
+eval_batch_size: 16
+log_every: 20
+eval_zero_shot: false       # zero-shot of the backbone is already in results/base
+save_model: false
+output_dir: results/ablation_norm

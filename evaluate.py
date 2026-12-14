@@ -8,6 +8,17 @@ Metrics (all token-level, over valid positions only):
     perplexity = exp(val_loss)          (= exp(total NLL / total tokens))
     top1_acc   = #(argmax(logits_t) == token_{t+1}) / number of valid tokens
 
+Extra metrics for MTP models (not used to rank the models on next-token quality):
+    head2_top1_acc     = #(argmax(head2_t) == token_{t+2}) / valid (t, t+2) pairs
+    head2_accept_rate  = how often the head-2 draft for token t+2 equals what
+                         head 1 predicts at position t+1 (teacher-forced).
+                         This is the acceptance rate a greedy self-speculative
+                         decoder would see if head 2 drafted one token, so
+                         1 + accept_rate approximates the tokens produced per
+                         forward pass. It is an approximation: during real
+                         generation token t+1 is the model's own output, here
+                         it is the reference token.
+
 We accumulate SUMS over the whole split and divide once at the end. Averaging
 per-batch means instead would be wrong whenever batches have different numbers
 of valid tokens (e.g. the last smaller batch, or padded batches).
@@ -29,7 +40,7 @@ def evaluate(model, loader, device, fp16: bool = True, max_batches: int | None =
     model.eval()
     use_amp = fp16 and device.type == "cuda"
     nll_sum, correct, n_tokens = 0.0, 0, 0
-    head2_correct, head2_tokens = 0, 0
+    head2_correct, head2_tokens, head2_accept = 0, 0, 0
     t0 = time.time()
     for b, batch in enumerate(loader):
         if max_batches is not None and b >= max_batches:
@@ -55,8 +66,12 @@ def evaluate(model, loader, device, fp16: bool = True, max_batches: int | None =
         if "head2_logits" in out:
             p2, t2 = shift_for_head(out["head2_logits"], input_ids, attention_mask, k=2)
             v2 = t2 != IGNORE_INDEX
-            head2_correct += ((p2.argmax(-1) == t2) & v2).sum().item()
+            draft = p2.argmax(-1)                                   # [B, T-2], guess for t+2
+            head2_correct += ((draft == t2) & v2).sum().item()
             head2_tokens += v2.sum().item()
+            # head 1 at position t+1 also predicts token t+2
+            verify = out["logits"][:, 1 : 1 + draft.size(1), :].argmax(-1)
+            head2_accept += ((draft == verify) & v2).sum().item()
 
     loss = nll_sum / max(n_tokens, 1)
     res = {
@@ -68,6 +83,7 @@ def evaluate(model, loader, device, fp16: bool = True, max_batches: int | None =
     }
     if head2_tokens:
         res["head2_top1_acc"] = head2_correct / head2_tokens
+        res["head2_accept_rate"] = head2_accept / head2_tokens
     model.train()
     return res
 

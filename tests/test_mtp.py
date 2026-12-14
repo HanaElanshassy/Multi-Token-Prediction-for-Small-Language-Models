@@ -237,3 +237,153 @@ def test_seeded_shuffle_is_reproducible():
         return [x.item() for b in DataLoader(data, batch_size=10, shuffle=True, generator=g) for x in b]
 
     assert order() == order()
+
+
+# ----------------------------------------------------------------- 7. Phase 2: learned loss weights
+def _cfg(**kw):
+    cfg = {"learning_rate": 5e-5, "weight_decay": 0.01, "adam_betas": [0.9, 0.999],
+           "adam_eps": 1e-8, "lr_scheduler": "linear", "loss_weight_lr": 1e-2}
+    cfg.update(kw)
+    return cfg
+
+
+def test_fixed_weighting_has_no_extra_parameters():
+    fixed = MTPLM(tiny_gpt2(), loss_weighting="fixed")
+    learned = MTPLM(tiny_gpt2(), loss_weighting="uncertainty")
+    assert fixed.log_vars is None
+    n_fixed = sum(p.numel() for p in fixed.parameters())
+    assert sum(p.numel() for p in learned.parameters()) == n_fixed + 2
+
+
+def test_uncertainty_starts_as_standard_mtp():
+    """s_i = ln 2 -> weights 0.5/0.5, and loss = 0.5 CE1 + 0.5 CE2 + 0.5 (s1 + s2)."""
+    model = MTPLM(tiny_gpt2(), loss_weighting="uncertainty")
+    assert torch.allclose(model.log_vars, torch.full((2,), math.log(2.0)))
+    assert torch.allclose(model.head_weights(), torch.tensor([0.5, 0.5]))
+    ids, mask = batch()
+    out = model(input_ids=ids, attention_mask=mask)
+    expected = 0.5 * out["ce1"] + 0.5 * out["ce2"] + math.log(2.0)
+    assert torch.allclose(out["loss"], expected, atol=1e-6)
+
+
+def test_uncertainty_model_gradients_equal_standard_mtp_at_init():
+    std = MTPLM(tiny_gpt2(seed=7), loss_weighting="fixed")
+    unc = MTPLM(tiny_gpt2(seed=7), loss_weighting="uncertainty")
+    unc.extra_heads.load_state_dict(std.extra_heads.state_dict())
+    ids, mask = batch()
+    std(input_ids=ids, attention_mask=mask)["loss"].backward()
+    unc(input_ids=ids, attention_mask=mask)["loss"].backward()
+    gs = dict(std.named_parameters())
+    for n, p in unc.named_parameters():
+        if n == "log_vars":
+            continue
+        assert (p.grad is None) == (gs[n].grad is None), n
+        if p.grad is not None:
+            assert torch.allclose(p.grad, gs[n].grad, atol=1e-6), n
+
+
+def test_log_vars_gradient_matches_formula():
+    """dL/ds_i = -exp(-s_i) * CE_i + 0.5  (non-zero, and no gradient leaks into CE)."""
+    model = MTPLM(tiny_gpt2(), loss_weighting="uncertainty")
+    ids, mask = batch()
+    out = model(input_ids=ids, attention_mask=mask)
+    out["loss"].backward()
+    ce = torch.stack([out["ce1"], out["ce2"]]).detach()
+    expected = -torch.exp(-model.log_vars.detach()) * ce + 0.5
+    assert torch.allclose(model.log_vars.grad, expected, atol=1e-6)
+    assert (model.log_vars.grad.abs() > 0).all()
+
+
+def test_uncertainty_gradients_reach_trunk_and_both_heads():
+    model = MTPLM(tiny_gpt2(), loss_weighting="uncertainty")
+    ids, mask = batch()
+    model(input_ids=ids, attention_mask=mask)["loss"].backward()
+    g = _grads(model)
+    assert g["lm.transformer.wte.weight"] and g["lm.transformer.h.0.attn.c_attn.weight"]
+    assert g["extra_heads.0.fc_out.weight"] and g["log_vars"]
+
+
+def test_weights_move_to_one_over_two_ce():
+    """With CE fixed, minimising exp(-s) CE + s/2 gives exp(-s) = 1 / (2 CE)."""
+    s = torch.nn.Parameter(torch.full((2,), math.log(2.0)))
+    ce = torch.tensor([3.8, 5.7])
+    opt = torch.optim.Adam([s], lr=0.05)
+    for _ in range(3000):
+        opt.zero_grad()
+        ((torch.exp(-s) * ce).sum() + 0.5 * s.sum()).backward()
+        opt.step()
+    assert torch.allclose(torch.exp(-s.detach()), 1 / (2 * ce), rtol=1e-3)
+
+
+def test_normalised_weighting_splits_gradients():
+    """A2: model sees w/sum(w); s_i gets the same gradient as in 'uncertainty'."""
+    ids, mask = batch()
+    log_vars = torch.tensor([0.3, 1.1])
+    w = torch.exp(-log_vars)
+    w_norm = (w / w.sum()).tolist()
+
+    norm = MTPLM(tiny_gpt2(seed=9), loss_weighting="uncertainty_norm")
+    unc = MTPLM(tiny_gpt2(seed=9), loss_weighting="uncertainty")
+    fix = MTPLM(tiny_gpt2(seed=9), loss_weights=w_norm, loss_weighting="fixed")
+    for m in (unc, fix):
+        m.extra_heads.load_state_dict(norm.extra_heads.state_dict())
+    with torch.no_grad():
+        norm.log_vars.copy_(log_vars)
+        unc.log_vars.copy_(log_vars)
+    assert torch.allclose(norm.head_weights(), torch.tensor(w_norm))
+    assert math.isclose(norm.head_weights().sum().item(), 1.0, rel_tol=1e-6)
+
+    for m in (norm, unc, fix):
+        m(input_ids=ids, attention_mask=mask)["loss"].backward()
+    gf = dict(fix.named_parameters())
+    for n, p in norm.named_parameters():
+        if n != "log_vars" and p.grad is not None:
+            assert torch.allclose(p.grad, gf[n].grad, atol=1e-6), n
+    assert torch.allclose(norm.log_vars.grad, unc.log_vars.grad, atol=1e-6)
+
+
+def test_optimizer_groups_and_schedule_for_loss_weights():
+    from train import make_optimizer, make_scheduler
+
+    model = MTPLM(tiny_gpt2(), loss_weighting="uncertainty")
+    opt = make_optimizer(model, _cfg())
+    lw_groups = [g for g in opt.param_groups if g.get("is_loss_weight")]
+    assert len(lw_groups) == 1 and lw_groups[0]["params"][0] is model.log_vars
+    assert lw_groups[0]["lr"] == 1e-2 and lw_groups[0]["weight_decay"] == 0.0
+    others = [p for g in opt.param_groups if not g.get("is_loss_weight") for p in g["params"]]
+    assert all(p is not model.log_vars for p in others)
+    assert len(others) == sum(1 for _ in model.parameters()) - 1
+
+    sched = make_scheduler(opt, _cfg(), warmup_steps=10, total_steps=100)
+    model_lrs, lw_lrs = [], []
+    for _ in range(100):
+        model_lrs.append(opt.param_groups[0]["lr"])
+        lw_lrs.append(lw_groups[0]["lr"])
+        opt.step()
+        sched.step()
+    assert model_lrs[0] == 0.0 and math.isclose(max(model_lrs), 5e-5)  # warm-up then decay
+    assert all(math.isclose(x, 1e-2) for x in lw_lrs)                   # constant
+
+
+def test_base_and_standard_mtp_optimizer_unchanged():
+    """Phase 1 models still get exactly the two Phase 1 parameter groups."""
+    from train import make_optimizer
+
+    for model in (BaseLM(tiny_gpt2()), MTPLM(tiny_gpt2())):
+        opt = make_optimizer(model, _cfg())
+        assert len(opt.param_groups) == 2
+        assert sum(len(g["params"]) for g in opt.param_groups) == sum(1 for _ in model.parameters())
+
+
+def test_head2_accept_rate_matches_manual_count():
+    model = MTPLM(tiny_gpt2(seed=11))
+    torch.nn.init.normal_(model.extra_heads[0].fc_out.weight, std=0.5)   # make head 2 differ
+    ids, mask = batch()
+    res = evaluate(model, [{"input_ids": ids, "attention_mask": mask}], torch.device("cpu"))
+    with torch.no_grad():
+        out = model(input_ids=ids, attention_mask=mask)
+    draft = out["head2_logits"].argmax(-1)
+    verify = out["logits"].argmax(-1)
+    hits = sum(int(draft[b, t] == verify[b, t + 1]) for b in range(B) for t in range(T - 2))
+    assert math.isclose(res["head2_accept_rate"], hits / (B * (T - 2)), rel_tol=1e-9)
+    assert 0.0 <= res["head2_accept_rate"] <= 1.0
