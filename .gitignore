@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 results/*/model/
 results/smoke*/
+results/*/*/model/

@@ -1,8 +1,12 @@
-# AIE417 Phase 1: Multi-Token Prediction (MTP) vs Next-Token Prediction
+# AIE417: Multi-Token Prediction (MTP) for a Small Language Model
 
-Fine-tune `distilbert/distilgpt2` (82M params) on WikiText-2 and compare a plain
-next-token model (base) against a 2-head Multi-Token Prediction model, under a
-matched training setup that fits a free Colab / Kaggle T4.
+Fine-tune `distilbert/distilgpt2` (82M params) on WikiText-2 and compare three
+models under a matched training setup that fits a free Colab / Kaggle T4:
+
+1. **Base NTP**: plain next-token prediction.
+2. **Standard MTP**: 2 heads (t+1, t+2), fixed loss weights 0.5 / 0.5.
+3. **Improved MTP**: the same 2-head model, but the loss weight of each head is
+   learned with uncertainty weighting (Kendall et al., 2018).
 
 ## Documents
 
@@ -21,20 +25,28 @@ matched training setup that fits a free Colab / Kaggle T4.
 | Optimizer | AdamW, lr 5e-5, weight decay 0.01 (not on bias / LayerNorm), grad clip 1.0 |
 | LR schedule | linear warm-up (5%) then linear decay to 0 |
 | Epochs / seed / precision | 2 / 42 / FP16 mixed precision |
-| MTP | k = 2 heads, loss = 0.5·CE₁ + 0.5·CE₂ |
+| Standard MTP | k = 2 heads, loss = 0.5·CE₁ + 0.5·CE₂ |
+| Improved MTP | k = 2 heads, loss = Σ exp(−sᵢ)·CEᵢ + ½·Σ sᵢ, sᵢ learned (init ln 2, Adam lr 1e-2) |
+| Phase 2 seeds | 42, 43, 44 (mean ± sample std reported) |
 
 ## Repository layout
 
 ```
 configs/base.yaml, configs/mtp.yaml   identical except model_type / heads / output_dir
+configs/improved.yaml       Standard MTP + learned loss weights (only the loss changes)
+configs/ablation_norm.yaml  ablation A2: learned weights normalised to sum to 1
 data.py        load -> tokenize -> concatenate -> 128-token blocks -> DataLoaders
 models.py      BaseLM, MTPLM, shift_for_head, head_cross_entropy
 train.py       training loop (AMP, grad accumulation, scheduler, logging, timing, memory)
 evaluate.py    head-1 metrics: loss, perplexity, top-1 accuracy (token weighted)
-compare.py     base vs MTP table (md/csv) + loss curves
+compare.py     Phase 1: base vs MTP table (md/csv) + loss curves
+summarize.py   Phase 2: all variants over seeds, mean ± std, gap recovery, figures
+demo.py        live demo: the three models generate from the same prompt
 tests/         pytest (31 tests): shifting, masking, loss, gradient flow, evaluation, data, causality, extra heads
-notebooks/phase1_colab.ipynb   end-to-end run on Colab/Kaggle
-results/       config.yaml, metrics.json, train_log.jsonl, data_stats.json per run + comparison + plot
+notebooks/phase1_colab.ipynb   Phase 1 end-to-end run on Colab/Kaggle
+notebooks/phase2_colab.ipynb   Phase 2: 3 models x 3 seeds + ablations, summary, demo
+results/       Phase 1 runs (seed 42) + comparison + plot
+results/phase2/<variant>_s<seed>/   Phase 2 runs (same files per run) + summary + figures
 ```
 
 ## How to run
@@ -96,10 +108,39 @@ MTP is worse than the baseline on next-token prediction (+4.3 test PPL), takes
 39% more training time and 13% more memory, and has 1.4% more parameters.
 These are single-seed results; Phase 2 adds seeds 43 and 44.
 
-## Phase 2 plan
+## Phase 2: Improved MTP (learned loss weights)
 
-Improved MTP: learn the loss weight of each head with uncertainty weighting
-(Kendall et al., 2018) instead of the fixed 0.5/0.5. See [`docs/proposal/improvement_proposal.md`](docs/proposal/improvement_proposal.md).
+Only one component changes: how CE₁ and CE₂ are combined into the training loss.
+Backbone, heads, data, budget and evaluation stay the same.
+
+* Each head gets one learnable scalar `s_i = log σ_i²`; the loss is
+  `L = Σ exp(−s_i)·CE_i + ½·Σ s_i` (Kendall et al., 2018). `exp(−s_i)` is the head
+  weight, the `½·s_i` term stops all weights from going to 0. With CE_i fixed the
+  optimum is `exp(−s_i) = 1 / (2·CE_i)`, so the head with the higher loss gets the lower weight.
+* `s_i` starts at `ln 2` (weight 0.5), so at step 0 the model is exactly Standard MTP (tested).
+* `s_i` are float32, in their own AdamW group: lr 1e-2, no weight decay, constant lr
+  (the model weights keep the Phase 1 linear warm-up/decay). They are not included in
+  gradient clipping, so the trunk is clipped exactly as in Standard MTP.
+* 2 extra parameters, no extra compute worth measuring.
+* Target metric (fixed before running): head-1 test perplexity. Also reported: gap recovery
+  `R = (PPL_mtp − PPL_improved) / (PPL_mtp − PPL_base)`, head-2 top-1 accuracy, the learned
+  weights, and the head-2 acceptance rate (how often the head-2 guess for t+2 equals the
+  head-1 prediction at t+1, which is what a greedy self-speculative decoder would accept;
+  measured teacher-forced, so it is an approximation).
+
+Ablations:
+
+| ID | Variant | Question |
+|---|---|---|
+| A1 | Fixed weights set to the final learned values (per seed) | Does it matter that the weights change during training, or only where they end up? |
+| A2 | Learned weights normalised to sum to 1 | Is the effect from the ratio between heads, or from the smaller overall loss scale (which acts like a lower learning rate for the trunk)? |
+| A3 (optional) | Fixed 0.8 / 0.2 | Does learning beat a simple manual choice? |
+| A4 (optional) | lr 1e-3 for `s_i` | Sensitivity to the learning rate of `s_i` |
+
+A2 is implemented with `detach()`: the `s_i` get the same gradient as in Improved MTP,
+but the trunk and heads only see `w_i / Σ w_j` (see `MTPLM.combine_losses`).
+
+Proposal: [`docs/proposal/improvement_proposal.md`](docs/proposal/improvement_proposal.md).
 
 ## Code sources
 
@@ -109,6 +150,7 @@ with parts of the code and writing.
 
 | Part | Status |
 |---|---|
-| `models.py`, `train.py`, `evaluate.py`, `compare.py`, `utils.py`, `tests/` | Written for this project |
+| `models.py`, `train.py`, `evaluate.py`, `compare.py`, `summarize.py`, `demo.py`, `utils.py`, `tests/` | Written for this project |
+| Uncertainty loss weighting in `MTPLM.combine_losses` | Our implementation of the formula in Kendall et al. (2018) |
 | `group_texts` in `data.py` | Adapted from the Hugging Face `run_clm.py` example (concatenate + chunk) |
 | Pretrained weights, tokenizer, dataset, `get_scheduler`, AdamW | Reused from Hugging Face `transformers` / `datasets` and PyTorch |
