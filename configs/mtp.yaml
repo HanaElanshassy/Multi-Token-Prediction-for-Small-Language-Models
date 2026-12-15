@@ -36,6 +36,6 @@ loss_weighting: fixed       # Standard MTP: weights stay fixed
 # ---- evaluation / logging ----
 eval_batch_size: 16
 log_every: 20
-eval_zero_shot: false       # zero-shot of the backbone is already in results/base
+eval_zero_shot: false       # zero-shot of the backbone is already in the base run
 save_model: false
-output_dir: results/mtp
+output_dir: results/phase1/mtp

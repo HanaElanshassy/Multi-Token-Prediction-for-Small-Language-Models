@@ -35,4 +35,4 @@ eval_batch_size: 16
 log_every: 20               # optimizer steps between log lines
 eval_zero_shot: true        # evaluate the pretrained model before fine-tuning
 save_model: false           # set true to save weights (~330 MB)
-output_dir: results/base
+output_dir: results/phase1/base

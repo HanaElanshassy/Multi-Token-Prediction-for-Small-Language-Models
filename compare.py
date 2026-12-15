@@ -1,8 +1,8 @@
 """Matched comparison: base vs MTP (Phase 1, part E).
 
-    python compare.py --runs results/base results/mtp
+    python compare.py --runs results/phase1/base results/phase1/mtp
 
-Writes results/comparison.md, results/comparison.csv and results/loss_curves.png.
+Writes results/phase1/comparison.md, results/phase1/comparison.csv and results/phase1/loss_curves.png.
 """
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ def load_log(run_dir):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--runs", nargs="+", default=["results/base", "results/mtp"])
-    ap.add_argument("--out", default="results")
+    ap.add_argument("--runs", nargs="+", default=["results/phase1/base", "results/phase1/mtp"])
+    ap.add_argument("--out", default="results/phase1")
     args = ap.parse_args()
 
     rows = []

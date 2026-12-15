@@ -36,6 +36,6 @@ loss_weight_lr: 1.0e-2      # own Adam group for s_i: no weight decay, no LR dec
 # ---- evaluation / logging ----
 eval_batch_size: 16
 log_every: 20
-eval_zero_shot: false       # zero-shot of the backbone is already in results/base
+eval_zero_shot: false       # zero-shot of the backbone is already in the base run
 save_model: false
-output_dir: results/improved
+output_dir: results/phase2/improved_s42
