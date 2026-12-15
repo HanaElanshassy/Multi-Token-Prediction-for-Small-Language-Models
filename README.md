@@ -74,7 +74,7 @@ python -m pytest -q          # all unit tests, CPU, a few seconds
 ```
 
 The easiest way is to open a notebook in Colab or Kaggle with a T4 GPU and run all cells:
-`notebooks/phase2_colab.ipynb` (main results) and `notebooks/bonus_colab.ipynb` (bonus).
+`notebooks/phase2_colab.ipynb` (main results; on Kaggle pick GPU T4 x2 and it runs two trainings at once) and `notebooks/bonus_colab.ipynb` (bonus).
 
 From the command line:
 
