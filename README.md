@@ -142,7 +142,7 @@ Ablations:
 |---|---|---|
 | A1 | Fixed weights set to the final learned values (per seed) | Does it matter that the weights change during training, or only where they end up? |
 | A2 | Learned weights normalised to sum to 1 | Is the effect from the ratio between heads, or from the smaller overall loss scale (which acts like a lower learning rate for the trunk)? |
-| A3 (optional) | Fixed 0.8 / 0.2 | Does learning beat a simple manual choice? |
+| A3 | Fixed hand-picked 0.8 / 0.2 | Does learning beat a simple manual choice? |
 | A4 (optional) | lr 1e-3 for `s_i` | Sensitivity to the learning rate of `s_i` |
 
 A2 is implemented with `detach()`: the `s_i` get the same gradient as in Improved MTP,

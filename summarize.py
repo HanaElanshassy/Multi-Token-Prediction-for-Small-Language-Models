@@ -12,6 +12,7 @@ Writes to <root>/:
     fig_test_ppl.png    head-1 test perplexity per variant (each seed, mean, std)
     fig_weights.png     learned head weights during training (Improved MTP, A2)
     fig_train_ce.png    training CE of head 1 and head 2 (mean over seeds)
+    fig_tradeoff.png    head-1 test PPL vs head-2 acceptance rate, one dot per run
 """
 from __future__ import annotations
 
@@ -258,6 +259,26 @@ def main():
     fig.tight_layout()
     fig.savefig(os.path.join(args.root, "fig_train_ce.png"), dpi=200)
     plt.close(fig)
+    # ---- figure 4: trade-off between next-token quality and head-2 usefulness
+    mtp_like = [v for v in order if summary[v]["head2_accept_rate"][0] is not None]
+    if mtp_like:
+        fig, ax = plt.subplots(figsize=(5.5, 3.4))
+        for v in mtp_like:
+            xs = [vals[v][s]["head2_accept_rate"] * 100 for s in sorted(vals[v])]
+            ys = [vals[v][s]["test_ppl"] for s in sorted(vals[v])]
+            ax.scatter(xs, ys, s=40, color=COLOR.get(v, "#999999"), edgecolor="white",
+                       label=LABEL.get(v, v), zorder=3)
+        if "base" in summary:
+            ax.axhline(summary["base"]["test_ppl"][0], color="#257de0", ls="--", lw=1)
+            ax.text(ax.get_xlim()[1], summary["base"]["test_ppl"][0], "Base NTP (mean) ",
+                    ha="right", va="bottom", fontsize=8, color="#191919")
+        ax.set(xlabel="head-2 acceptance rate (%), higher = more useful for drafting",
+               ylabel="head-1 test PPL (lower is better)")
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=7)
+        fig.tight_layout()
+        fig.savefig(os.path.join(args.root, "fig_tradeoff.png"), dpi=200)
+        plt.close(fig)
     print("figures saved in", args.root)
 
 
