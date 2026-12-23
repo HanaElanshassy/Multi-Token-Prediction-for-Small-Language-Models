@@ -227,3 +227,23 @@ Paired difference = test PPL of the variant minus Standard MTP with the same see
 | A2: normalised learned weights | 0.36 ± 0.00 | -1.54 ± 0.01 | -1.53, -1.54, -1.55 |
 | A3: fixed 0.8/0.2 | 0.93 ± 0.00 | -4.02 ± 0.02 | -4.00, -4.02, -4.03 |
 
+
+## Phase Two (Bonus): Speculative Decoding
+
+In this phase, we implemented Speculative Decoding to accelerate Large Language Model inference while mathematically guaranteeing the exact same output as standard greedy decoding.
+
+### Setup
+*   **Target Model:** `gpt2-large` (774M parameters)
+*   **Draft Model:** `distilbert/distilgpt2` (82M parameters)
+*   **Generation:** 128 new tokens per prompt (WikiText-2 test set)
+
+### Key Findings
+*   **Speedup:** Achieved a peak speedup of **1.64x** over the baseline using a draft length (`gamma`) of 4.
+*   **Throughput:** Increased from 39.3 tokens/s (baseline) to 64.3 tokens/s.
+*   **Correctness:** Outputs were **100% identical** to the baseline for all 50 test prompts.
+*   **Efficiency:** At `gamma=4`, the target model accepted ~59.1% of the draft model's predictions, generating an average of 3.25 tokens per target forward pass.
+
+### Updated Files
+*   `bonus/speculative.py`: Contains the core `speculative_generate` implementation ensuring fast verification of draft tokens.
+*   `bonus/benchmark.py`: Benchmarking script updated with a patched GPU memory measurement to correctly isolate the baseline model's footprint.
+*   `results/bonus/`: Directory containing comprehensive benchmark logs and plotted speedup graphs.
